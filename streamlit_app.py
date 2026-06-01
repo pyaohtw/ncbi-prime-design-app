@@ -29,12 +29,12 @@ st.markdown(
         line-height: 1.15rem;
       }
       .metric-card {
-        background: #1f2937;
-        border: 1px solid #374151;
+        background: #f7f8fa;
+        border: 1px solid #e5e7eb;
         border-radius: 10px;
         padding: 10px 12px;
         margin-bottom: 8px;
-        color: #f9fafb;
+        color: #111827;
       }
       .small-note {
         color: #555;
@@ -109,6 +109,62 @@ def extract_first_intended_product_length(section: str) -> int | None:
     target_block = section[intended_idx: next_idx if next_idx != -1 else len(section)]
     match = re.search(r"product length = (\d+)", target_block)
     return int(match.group(1)) if match else None
+
+
+def extract_pair_primers(section: str) -> tuple[str | None, str | None]:
+    intended_idx = section.find("Products on intended targets")
+    header_block = section[: intended_idx if intended_idx != -1 else len(section)]
+
+    forward = None
+    reverse = None
+
+    forward_patterns = [
+        r"Forward primer\s*([A-Z]{15,30})\s*(?:Plus|Minus)",
+        r"Forward primer\s+\d+\s+([A-Z]{15,30})\s+\d+",
+    ]
+    reverse_patterns = [
+        r"Reverse primer\s*([A-Z]{15,30})\s*(?:Plus|Minus)",
+        r"Reverse primer\s+\d+\s+([A-Z]{15,30})\s+\d+",
+    ]
+
+    for pattern in forward_patterns:
+        match = re.search(pattern, header_block)
+        if match:
+            forward = match.group(1)
+            break
+
+    for pattern in reverse_patterns:
+        match = re.search(pattern, header_block)
+        if match:
+            reverse = match.group(1)
+            break
+
+    if forward and reverse:
+        return forward, reverse
+
+    lines = [normalize_line(x) for x in section.splitlines() if normalize_line(x)]
+    for line in lines:
+        if forward is None:
+            match = re.match(r"^Forward primer\s+\d+\s+([A-Z]{15,30})\s+\d+$", line)
+            if match:
+                forward = match.group(1)
+        if reverse is None:
+            match = re.match(r"^Reverse primer\s+\d+\s+([A-Z]{15,30})\s+\d+$", line)
+            if match:
+                reverse = match.group(1)
+        if forward and reverse:
+            break
+
+    return forward, reverse
+
+
+def format_compact_primer_block(pair_no: int, forward: str | None, reverse: str | None) -> str:
+    lines = []
+    if forward:
+        lines.append(f"primer-{pair_no}F\t{forward}")
+    if reverse:
+        lines.append(f"primer-{pair_no}R\t{reverse}")
+    return "\n".join(lines)
 
 
 def parse_alignment_features(alignment: str) -> dict[str, Any]:
@@ -295,6 +351,7 @@ def parse_pairs(text: str, scoring: dict[str, float]) -> list[dict[str, Any]]:
     pairs: list[dict[str, Any]] = []
     for pair_no, section in split_primer_pair_sections(text):
         intended_len = extract_first_intended_product_length(section)
+        forward_primer, reverse_primer = extract_pair_primers(section)
         offtargets = parse_offtargets(
             section,
             total_dot_weight=scoring["total_dot_weight"],
@@ -314,6 +371,9 @@ def parse_pairs(text: str, scoring: dict[str, float]) -> list[dict[str, Any]]:
             {
                 "pair_no": pair_no,
                 "intended_product_length": intended_len,
+                "forward_primer": forward_primer,
+                "reverse_primer": reverse_primer,
+                "primer_block": format_compact_primer_block(pair_no, forward_primer, reverse_primer),
                 "offtargets": offtargets,
                 "offtarget_count": len(offtargets),
                 "short_offtargets_lt500": sum(1 for x in offtargets if x["product_length"] < 500),
@@ -470,6 +530,10 @@ if load:
                 cols[1].metric("Off-targets", pair["offtarget_count"])
                 cols[2].metric("<500 bp", pair["short_offtargets_lt500"])
                 cols[3].metric("Worst hit", pair["worst_offtarget"])
+
+                if pair["primer_block"]:
+                    st.markdown("**Primer sequences**")
+                    st.code(pair["primer_block"], language=None)
 
                 if pair["offtargets"]:
                     st.markdown("**Off-target score breakdown**")
